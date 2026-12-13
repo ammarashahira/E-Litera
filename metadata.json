@@ -1,0 +1,6 @@
+{
+  "name": "E-Litera",
+  "description": "Toko buku akademik dan platform e-book serta audiobook mahasiswa dengan pembaca offline, catatan digital, ekspedisi, dan panel admin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,423 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'ammarashahira06@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function bookExistsOrBuiltIn(bookId) {
+      return exists(/databases/$(database)/documents/books/$(bookId)) ||
+        bookId in [
+          'book_algo_01', 'book_econ_02', 'book_med_03', 'book_law_04', 'book_arch_05',
+          'book_psy_06', 'book_civil_07', 'book_ai_08', 'book_fin_09', 'book_bio_10'
+        ];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidBook(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'author', 'major', 'price', 'discountPercent',
+          'stock', 'soldCount', 'format', 'synopsis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'subtitle', 'author', 'isbn', 'major', 'courseRelevance',
+          'semester', 'price', 'discountPercent', 'stock', 'soldCount', 'weightGrams',
+          'pages', 'hasAudiobook', 'format', 'coverUrl', 'coverAccent', 'synopsis',
+          'ratingAvg', 'reviewCount', 'isStarterFree', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 240))
+        && data.author is string && data.author.size() >= 2 && data.author.size() <= 120
+        && (!('isbn' in data) || (data.isbn is string && data.isbn.size() >= 8 && data.isbn.size() <= 32))
+        && data.major in [
+          'Teknik Informatika',
+          'Ekonomi & Bisnis',
+          'Kedokteran & Kesehatan',
+          'Hukum & Ilmu Sosial',
+          'Desain & Arsitektur',
+          'Psikologi',
+          'Teknik Sipil & Mesin'
+        ]
+        && (!('courseRelevance' in data) || (data.courseRelevance is string && data.courseRelevance.size() <= 160))
+        && (!('semester' in data) || (data.semester is int && data.semester >= 1 && data.semester <= 14))
+        && data.price is number && data.price >= 0 && data.price <= 50000000
+        && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 95
+        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.soldCount is int && data.soldCount >= 0 && data.soldCount <= 10000000
+        && (!('weightGrams' in data) || (data.weightGrams is int && data.weightGrams >= 0 && data.weightGrams <= 20000))
+        && (!('pages' in data) || (data.pages is int && data.pages >= 1 && data.pages <= 10000))
+        && (!('hasAudiobook' in data) || data.hasAudiobook is bool)
+        && data.format in ['ebook', 'cetak', 'bundel']
+        && (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 300))
+        && (!('coverAccent' in data) || (data.coverAccent is string && data.coverAccent.size() <= 32))
+        && data.synopsis is string && data.synopsis.size() >= 2 && data.synopsis.size() <= 1500
+        && (!('ratingAvg' in data) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
+        && (!('reviewCount' in data) || (data.reviewCount is int && data.reviewCount >= 0))
+        && (!('isStarterFree' in data) || data.isStarterFree is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromo(data) {
+      return data.keys().hasAll(['code', 'title', 'discountType', 'discountValue', 'minOrder', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'title', 'discountType', 'discountValue', 'minOrder', 'active', 'updatedAt'])
+        && data.code is string && data.code.size() >= 3 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 100
+        && data.discountType in ['percent', 'fixed']
+        && data.discountValue is number && data.discountValue > 0 && data.discountValue <= 5000000
+        && data.minOrder is number && data.minOrder >= 0 && data.minOrder <= 50000000
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['bookId', 'userId', 'userName', 'rating', 'comment', 'createdAt'])
+        && data.keys().hasOnly(['bookId', 'userId', 'userName', 'userMajor', 'rating', 'comment', 'createdAt'])
+        && isValidId(data.bookId)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80
+        && (!('userMajor' in data) || (data.userMajor is string && data.userMajor.size() <= 80))
+        && data.rating is int && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'email', 'major', 'phone', 'address', 'city', 'postalCode', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('major' in data) || (data.major is string && data.major.size() <= 80))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 16))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryItem(data) {
+      return data.keys().hasAll(['bookId', 'userId', 'title', 'lastChapterIndex', 'isOfflineCached', 'purchasedAt'])
+        && data.keys().hasOnly(['bookId', 'userId', 'title', 'lastChapterIndex', 'isOfflineCached', 'purchasedAt'])
+        && isValidId(data.bookId)
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.lastChapterIndex is int && data.lastChapterIndex >= 0 && data.lastChapterIndex <= 200
+        && data.isOfflineCached is bool
+        && data.purchasedAt is timestamp;
+    }
+
+    function isValidAnnotation(data) {
+      return data.keys().hasAll(['userId', 'bookId', 'chapterIndex', 'type', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'bookId', 'chapterIndex', 'paragraphIndex', 'type', 'highlightedText', 'noteContent', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidId(data.bookId)
+        && data.chapterIndex is int && data.chapterIndex >= 0 && data.chapterIndex <= 200
+        && (!('paragraphIndex' in data) || (data.paragraphIndex is int && data.paragraphIndex >= 0 && data.paragraphIndex <= 500))
+        && data.type in ['bookmark', 'highlight', 'note']
+        && (!('highlightedText' in data) || (data.highlightedText is string && data.highlightedText.size() <= 500))
+        && (!('noteContent' in data) || (data.noteContent is string && data.noteContent.size() <= 1000))
+        && data.color in ['yellow', 'mint', 'blue', 'pink', 'none']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'orderNumber', 'userId', 'customerName', 'customerEmail', 'courierCode',
+          'courierService', 'shippingCost', 'trackingNumber', 'items',
+          'discountAmount', 'subtotal', 'totalAmount', 'paymentMethod',
+          'paymentStatus', 'shippingStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderNumber', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+          'shippingAddress', 'shippingCity', 'courierCode', 'courierService',
+          'shippingCost', 'trackingNumber', 'items', 'promoCode', 'discountAmount',
+          'subtotal', 'totalAmount', 'paymentMethod', 'paymentStatus',
+          'shippingStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.orderNumber is string && data.orderNumber.size() >= 4 && data.orderNumber.size() <= 40 && data.orderNumber.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.userId)
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 160
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 32))
+        && (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 300))
+        && (!('shippingCity' in data) || (data.shippingCity is string && data.shippingCity.size() <= 80))
+        && data.courierCode is string && data.courierCode.size() >= 2 && data.courierCode.size() <= 32
+        && data.courierService is string && data.courierService.size() >= 2 && data.courierService.size() <= 80
+        && data.shippingCost is number && data.shippingCost >= 0 && data.shippingCost <= 5000000
+        && data.trackingNumber is string && data.trackingNumber.size() >= 2 && data.trackingNumber.size() <= 64
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20 && data.items[0] is map
+        && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 32))
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 50000000
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000
+        && data.paymentMethod in ['QRIS', 'VA_BCA', 'VA_MANDIRI', 'VA_BNI', 'EWALLET_GOPAY', 'EWALLET_OVO']
+        && data.paymentStatus in ['paid']
+        && data.shippingStatus in ['digital_terkirim', 'diproses', 'dikirim', 'selesai']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportChat(data) {
+      return data.keys().hasAll(['userId', 'userName', 'userEmail', 'lastMessage', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'userName', 'userEmail', 'lastMessage', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100
+        && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 160
+        && data.lastMessage is string && data.lastMessage.size() <= 400
+        && data.status in ['open', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['senderId', 'senderRole', 'senderName', 'text', 'createdAt'])
+        && isValidId(data.senderId)
+        && data.senderId == request.auth.uid
+        && data.senderRole in ['student', 'agent']
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Public book catalog; Admin manages inventory, verified buyers decrement stock at checkout
+    match /books/{bookId} {
+      allow get: if isValidId(bookId);
+      allow list: if true;
+      allow create: if isValidId(bookId)
+        && isValidBook(incoming())
+        && incoming().id == bookId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(bookId)
+        && isValidBook(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'soldCount', 'updatedAt'])
+            && incoming().stock >= 0
+            && incoming().stock <= existing().stock
+            && (existing().stock - incoming().stock) <= 10
+            && incoming().soldCount >= existing().soldCount
+            && (incoming().soldCount - existing().soldCount) <= 10
+          ) ||
+          (
+            isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ratingAvg', 'reviewCount', 'updatedAt'])
+            && incoming().reviewCount >= existing().reviewCount
+            && (incoming().reviewCount - existing().reviewCount) <= 1
+          )
+        );
+      allow delete: if isValidId(bookId) && isAdmin();
+    }
+
+    // Publicly readable active promo codes; Admin CRUD
+    match /promos/{promoId} {
+      allow get: if isValidId(promoId);
+      allow list: if true;
+      allow create: if isValidId(promoId)
+        && isValidPromo(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(promoId)
+        && isValidPromo(incoming())
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow delete: if isValidId(promoId) && isAdmin();
+    }
+
+    // Product reviews (no PII stored)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isVerified()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().createdAt == request.time
+        && bookExistsOrBuiltIn(incoming().bookId);
+      allow delete: if isSignedIn() && isValidId(reviewId) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Student Private Profile (PII isolated)
+    match /users/{userId}/private/profile {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidProfile(incoming())
+        && incoming().userId == userId
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'major', 'phone', 'address', 'city', 'postalCode', 'updatedAt']);
+    }
+
+    // Student Digital Library
+    match /users/{userId}/library/{bookId} {
+      allow get: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+      allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidId(bookId)
+        && isOwner(userId)
+        && isValidLibraryItem(incoming())
+        && incoming().bookId == bookId
+        && incoming().purchasedAt == request.time
+        && bookExistsOrBuiltIn(bookId);
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidId(bookId)
+        && isOwner(userId)
+        && isValidLibraryItem(incoming())
+        && incoming().bookId == existing().bookId
+        && incoming().userId == existing().userId
+        && incoming().purchasedAt == existing().purchasedAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastChapterIndex', 'isOfflineCached']);
+    }
+
+    // Student Study Notes, Bookmarks & Highlights
+    match /users/{userId}/notes/{noteId} {
+      allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+      allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidId(noteId)
+        && isOwner(userId)
+        && isValidAnnotation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidId(noteId)
+        && isOwner(userId)
+        && isValidAnnotation(incoming())
+        && incoming().userId == existing().userId
+        && incoming().bookId == existing().bookId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['noteContent', 'color', 'highlightedText', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+    }
+
+    // Orders (Contains PII -> Strict Owner or Admin)
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().paymentStatus == 'paid'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && isValidOrder(incoming())
+        && isAdmin()
+        && incoming().userId == existing().userId
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['shippingStatus', 'trackingNumber', 'updatedAt']);
+    }
+
+    // Customer Service Live Chat Sessions
+    match /supportChats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && (isOwner(chatId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(chatId)
+        && isOwner(chatId)
+        && isValidSupportChat(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(chatId)
+        && isValidSupportChat(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(chatId) && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'status', 'updatedAt'])) ||
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'status', 'updatedAt']))
+        );
+    }
+
+    // Live Chat Messages Subcollection (Master Gate on parent chat)
+    match /supportChats/{chatId}/messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId)
+        && (isOwner(chatId) || isAdmin())
+        && exists(/databases/$(database)/documents/supportChats/$(chatId));
+      allow list: if isSignedIn() && isValidId(chatId)
+        && (isOwner(chatId) || isAdmin())
+        && exists(/databases/$(database)/documents/supportChats/$(chatId));
+      allow create: if isVerified()
+        && isValidId(chatId)
+        && isValidId(messageId)
+        && isValidChatMessage(incoming())
+        && incoming().createdAt == request.time
+        && (
+          (isOwner(chatId) && incoming().senderRole == 'student') ||
+          (isAdmin() && incoming().senderRole == 'agent')
+        )
+        && exists(/databases/$(database)/documents/supportChats/$(chatId));
+    }
+  }
+}
